@@ -4,6 +4,17 @@ on:
   push:
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Existing version tag to build and release
+        required: true
+        type: string
+
+env:
+  RELEASE_TAG: ${{ inputs.release_tag || github.ref_name }}
+
+concurrency: setuna-release-${{ inputs.release_tag || github.ref_name }}
 
 permissions:
   contents: read
@@ -20,6 +31,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.RELEASE_TAG }}
       - uses: microsoft/setup-msbuild@v2
 
       - name: Build .NET Framework application and tests
@@ -30,21 +43,23 @@ jobs:
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
           $vstest = & $vswhere -latest -products '*' -find '**/vstest.console.exe' | Select-Object -First 1
           if (!$vstest) { throw 'Could not locate vstest.console.exe' }
-          & $vstest "SETUNATests/bin/$env:PLATFORM/Release/SETUNATests.dll" "/Platform:$env:PLATFORM"
+          $testAssembly = "SETUNATests/bin/$env:PLATFORM/Release/SETUNATests.dll"
+          if (!(Test-Path -LiteralPath $testAssembly)) { $testAssembly = 'SETUNATests/bin/Release/SETUNATests.dll' }
+          & $vstest $testAssembly "/Platform:$env:PLATFORM"
 
       - name: Verify resident startup hotkeys
         timeout-minutes: 2
         run: |
           $system = if ($env:PLATFORM -eq 'x86') { 'SysWOW64' } else { 'System32' }
           $hostExe = Join-Path $env:SystemRoot "$system/WindowsPowerShell/v1.0/powershell.exe"
-          & $hostExe -NoProfile -NonInteractive -STA -File SETUNATests/Test-StartupHotkeys.ps1 -Executable "SETUNA/bin/$env:PLATFORM/Release/SETUNA.exe"
+          & $hostExe -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -STA -File SETUNATests/Test-StartupHotkeys.ps1 -Executable "SETUNA/bin/$env:PLATFORM/Release/SETUNA.exe"
 
       - name: Package the release
         run: |
           $output = "SETUNA/bin/$env:PLATFORM/Release"
           $contents = @("$output/SETUNA.exe", "$output/SETUNA.exe.config", "$output/ja", "$output/zh", 'LICENSE')
           $version = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path -LiteralPath $contents[0]).Path).Version.ToString()
-          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Assembly version $version does not match the release tag." }
+          if ("v$version" -ne $env:RELEASE_TAG) { throw "Assembly version $version does not match the release tag." }
           Compress-Archive -LiteralPath $contents -DestinationPath "SETUNA_Release_$env:PLATFORM.zip"
 
       - uses: actions/upload-artifact@v4
@@ -78,4 +93,4 @@ jobs:
             "$sha256  $_"
           } | Set-Content -LiteralPath SHA256SUMS.txt -Encoding ascii
           $notes = 'Fix global hotkeys disappearing when SETUNA starts in resident mode. Built from hpywin/SETUNA2 v3.0.0.9.'
-          gh release create $env:GITHUB_REF_NAME @archives SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --verify-tag --title "SETUNA $env:GITHUB_REF_NAME" --notes $notes
+          gh release create $env:RELEASE_TAG @archives SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --verify-tag --title "SETUNA $env:RELEASE_TAG" --notes $notes
