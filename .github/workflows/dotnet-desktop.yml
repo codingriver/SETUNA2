@@ -1,145 +1,81 @@
-name: .NET Build and Test
+name: Build and Release SETUNA
+
 on:
   push:
+    tags:
+      - 'v*'
 
-env:
-  App_Name: SETUNA
-  Solution_Path: SETUNA.sln
-  App_Project_Path: SETUNA/SETUNA.csproj
+permissions:
+  contents: read
 
 jobs:
-  dbg:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 15
     strategy:
       matrix:
-        configuration: [Release]  # [Debug, Release]
-        platform: ["Any CPU", x64, x86]
-    runs-on: windows-latest
-    timeout-minutes: 15
-    if: contains( github.ref , 'tags/dbg')
+        platform: [x64, x86]
+    env:
+      PLATFORM: ${{ matrix.platform }}
 
     steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
 
-      - name: Exclude space from platform name1
-        shell: bash
+      - name: Build .NET Framework application and tests
+        run: msbuild SETUNA.sln /restore /p:Configuration=Release /p:Platform=$env:PLATFORM /p:PostBuildEvent=
+
+      - name: Run existing tests
         run: |
-            platform="${{ matrix.platform }}"
-            echo $platform
-            echo "platform=${platform// /}" >> $GITHUB_ENV
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
+          $vstest = & $vswhere -latest -products '*' -find '**/vstest.console.exe' | Select-Object -First 1
+          if (!$vstest) { throw 'Could not locate vstest.console.exe' }
+          & $vstest "SETUNATests/bin/$env:PLATFORM/Release/SETUNATests.dll" "/Platform:$env:PLATFORM"
 
-      - name: Exclude space from platform name2
-        shell: bash
+      - name: Verify resident startup hotkeys
+        timeout-minutes: 2
         run: |
-            echo ${{ env.platform }} 
-            echo $env:platform
+          $system = if ($env:PLATFORM -eq 'x86') { 'SysWOW64' } else { 'System32' }
+          $hostExe = Join-Path $env:SystemRoot "$system/WindowsPowerShell/v1.0/powershell.exe"
+          & $hostExe -NoProfile -NonInteractive -STA -File SETUNATests/Test-StartupHotkeys.ps1 -Executable "SETUNA/bin/$env:PLATFORM/Release/SETUNA.exe"
 
-  build:
-    strategy:
-        matrix:
-          configuration: [Release]  # [Debug, Release]
-          platform: ["Any CPU", x64, x86]
-    runs-on: windows-latest
-    timeout-minutes: 15
-    if: contains( github.ref , 'tags/v')
+      - name: Package the release
+        run: |
+          $output = "SETUNA/bin/$env:PLATFORM/Release"
+          $contents = @("$output/SETUNA.exe", "$output/SETUNA.exe.config", "$output/ja", "$output/zh", 'LICENSE')
+          $version = [Reflection.AssemblyName]::GetAssemblyName((Resolve-Path -LiteralPath $contents[0]).Path).Version.ToString()
+          if ("v$version" -ne $env:GITHUB_REF_NAME) { throw "Assembly version $version does not match the release tag." }
+          Compress-Archive -LiteralPath $contents -DestinationPath "SETUNA_Release_$env:PLATFORM.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: setuna-${{ matrix.platform }}
+          path: SETUNA_Release_${{ matrix.platform }}.zip
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: windows-2022
+    timeout-minutes: 5
+    permissions:
+      contents: write
 
     steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: setuna-*
+          path: release
+          merge-multiple: true
 
-      # Dump for debug workflow
-      - name: Dump Github Context
+      - name: Publish verified archives and SHA-256 checksums
         env:
-          GitHub_Context: ${{ toJson(github) }}
-        run: echo "${GitHub_Context}"
-
-      # Checks-out repository under $GITHUB_WORKSPACE: https://github.com/actions/checkout
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-       
-      # Add MsBuild to the PATH: https://github.com/microsoft/setup-msbuild
-      - name: Setup MSBuild.exe
-        uses: microsoft/setup-msbuild@v2.0.0
-
-      # Setup NuGet.exe for use with actions
-      - name: Setup NuGet
-        uses: NuGet/setup-nuget@v2.0.0
-        
-      - name: Restore NuGet Packages
-        run: nuget restore ${{ env.Solution_Path }}
-                 
-      - name: Build App
-        # run: msbuild ${{ env.Solution_Path }} /p:Configuration=$env:Configuration
-        run: msbuild ${{ env.Solution_Path }} /p:Configuration=${{ matrix.configuration }} /p:Platform="${{ matrix.platform }}"
-        env:
-          Configuration: ${{ matrix.configuration }}
-        
-      - name: Run vstests
-        uses: microsoft/vstest-action@v1.0.0
-        with:
-          testAssembly: SETUNATests.dll
-          # searchFolder:  .\SETUNATests\bin\${{ matrix.configuration }}\
-          # file output x86, x64 : bin\[x86,x64]\release , any cpu : bin\release
-          searchFolder: |
-              .\SETUNATests\bin\${{ matrix.configuration }}\
-              .\SETUNATests\bin\${{ matrix.platform }}\${{ matrix.configuration }}\  
-          runInParallel: true
-      
-      - name: Exclude space from platform name
-        shell: bash
+          GH_TOKEN: ${{ github.token }}
+        working-directory: release
         run: |
-            platform="${{ matrix.platform }}"
-            echo $platform
-            echo "platform=${platform// /}" >> $GITHUB_ENV
-
-      # - name: Exclude space from platform name
-      #   shell: bash
-      #   run: |
-      #       echo ${{ env.platform }}
-
-      # Upload Actions Artifacts: https://github.com/actions/upload-artifact
-      - name: Archive publish files
-        uses: actions/upload-artifact@v4
-        with:
-          name: ${{ env.App_Name }}_${{ matrix.configuration }}_${{ env.platform }}
-          path: |
-               .\publish\${{ env.App_Name }}_*.zip
-        
-  create-release:  
-    runs-on: windows-latest
-    timeout-minutes: 15
-    needs: [build]
-    if: contains( github.ref , 'tags/v')
-
-    steps:
-
-      - name: Get version
-        shell: bash
-        run: |
-          echo "ver=${GITHUB_REF/refs\/tags\/v/}" >> $GITHUB_ENV
-
-      - name: Get files
-        uses: actions/download-artifact@v4
-
-      # - name: List Files
-      #   run: ls -R
-      
-      # Create release page: https://github.com/ncipollo/release-action
-      - name: Create release
-        id: create_release
-        uses: ncipollo/release-action@v1
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          tag: v${{ env.ver }}
-          name: Ver ${{ env.ver }}
-          body: |
-            - Change design
-            - Bug fix
-          draft: true
-          prerelease: false
-          artifacts: ${{ env.App_Name }}_*\${{ env.App_Name }}_*.zip
-      
-      # Remove artifacts to save space: https://github.com/c-hive/gha-remove-artifacts
-      - name: Remove old artifacts
-        uses: c-hive/gha-remove-artifacts@v1
-        with:
-          age: '1 weeks'
-          skip-recent: 2
+          $archives = @('SETUNA_Release_x64.zip', 'SETUNA_Release_x86.zip')
+          $archives | ForEach-Object {
+            $sha256 = (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$sha256  $_"
+          } | Set-Content -LiteralPath SHA256SUMS.txt -Encoding ascii
+          $notes = 'Fix global hotkeys disappearing when SETUNA starts in resident mode. Built from hpywin/SETUNA2 v3.0.0.9.'
+          gh release create $env:GITHUB_REF_NAME @archives SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --verify-tag --title "SETUNA $env:GITHUB_REF_NAME" --notes $notes

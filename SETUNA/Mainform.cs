@@ -283,6 +283,22 @@ namespace SETUNA
                 {
                     scrapBook.DustBoxCapacity = 0;
                 }
+                if (optSetuna.Setuna.AppType == SetunaOption.SetunaOptionData.ApplicationType.ApplicationMode)
+                {
+                    base.ShowInTaskbar = true;
+                    setunaIcon.Visible = false;
+                    base.MinimizeBox = true;
+                    base.Visible = true;
+                }
+                else
+                {
+                    setunaIcon.Visible = true;
+                    base.ShowInTaskbar = false;
+                    base.MinimizeBox = false;
+                    base.WindowState = FormWindowState.Normal;
+                    base.Visible = optSetuna.Setuna.ShowMainWindow;
+                }
+                // Changing ShowInTaskbar can recreate the handle and discard its hotkeys.
                 if (!optSetuna.RegistHotKey(base.Handle, HotKeyID.Capture))
                 {
                     optSetuna.ScrapHotKeyEnable = false;
@@ -298,21 +314,6 @@ namespace SETUNA
                     {
                         HotKey = optSetuna.ScrapHotKeys[(int)HotKeyID.Function1]
                     }.ShowDialog();
-                }
-                if (optSetuna.Setuna.AppType == SetunaOption.SetunaOptionData.ApplicationType.ApplicationMode)
-                {
-                    base.ShowInTaskbar = true;
-                    setunaIcon.Visible = false;
-                    base.MinimizeBox = true;
-                    base.Visible = true;
-                }
-                else
-                {
-                    setunaIcon.Visible = true;
-                    base.ShowInTaskbar = false;
-                    base.MinimizeBox = false;
-                    base.WindowState = FormWindowState.Normal;
-                    base.Visible = optSetuna.Setuna.ShowMainWindow;
                 }
                 subMenu.Items.Clear();
                 foreach (var num in optSetuna.Scrap.SubMenuStyles)
